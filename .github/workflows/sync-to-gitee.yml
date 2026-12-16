@@ -1,4 +1,10 @@
 name: sync-to-gitee
+
+# 说明：上游 qist/tvbox 全量历史约 1.9GB，超过 Gitee 免费仓库 500MB 上限，
+# 因此不做全历史镜像，只同步 master 最新快照（约 88MB），并以增量提交方式推到 Gitee：
+#   - Gitee 侧保留每次快照的提交记录（线性历史），但不含上游原始提交历史与标签
+#   - 每次只上传与上次快照的差异文件，不会重复上传整包
+
 on:
   schedule:
     - cron: '0 */6 * * *'   # UTC，每 6 小时同步一轮
@@ -34,12 +40,45 @@ jobs:
             echo "heartbeat not due yet, last=$(date -u -d @${LAST} +%F)"
           fi
 
-      - name: Mirror upstream to Gitee
+      - name: Sync snapshot to Gitee
         if: always()
         run: |
-          git init --bare tmp.git && cd tmp.git
-          git remote add upstream https://github.com/qist/tvbox.git
-          git fetch --prune upstream '+refs/heads/*:refs/remotes/upstream/*' '+refs/tags/*:refs/tags/*'
-          git push --prune --force \
-            https://${{ secrets.GITEE_USER }}:${{ secrets.GITEE_TOKEN }}@gitee.com/zybal/fm.git \
-            '+refs/remotes/upstream/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          set -euo pipefail
+          AUTH="https://${{ secrets.GITEE_USER }}:${{ secrets.GITEE_TOKEN }}@gitee.com/zybal/fm.git"
+
+          # 1) 上游最新快照：只取 master 最新一次提交，不拉历史
+          git clone --depth 1 --branch master https://github.com/qist/tvbox.git src
+          UP_SHA=$(git -C src rev-parse --short=12 HEAD)
+          echo "upstream master @ ${UP_SHA}"
+
+          # 2) 取 Gitee 现有内容（空仓库则初始化本地 master）
+          if ! git clone --depth 1 "$AUTH" dst 2>/dev/null; then
+            rm -rf dst
+            mkdir dst
+            git -C dst init -b master
+            git -C dst remote add origin "$AUTH"
+          fi
+
+          cd dst
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # 3) 同一提交已同步过则直接跳过
+          LAST=$(git log -1 --format=%s 2>/dev/null || true)
+          if [[ "$LAST" == *"upstream@${UP_SHA}"* ]]; then
+            echo "already synced ${UP_SHA}, nothing to do"
+            exit 0
+          fi
+
+          # 4) 用上游快照覆盖工作区（--delete 删除上游已删掉的文件，.git 保留）
+          rsync -a --delete --exclude '.git' ../src/ ./
+
+          # 5) 有差异才提交并推送（增量，只传变化的文件）
+          git add -A
+          if git diff --cached --quiet; then
+            echo "content unchanged, skip commit"
+            exit 0
+          fi
+          git commit -m "snapshot: qist/tvbox master upstream@${UP_SHA} ($(date -u +%F))"
+          git push origin HEAD:refs/heads/master
+          echo "pushed snapshot upstream@${UP_SHA}"
