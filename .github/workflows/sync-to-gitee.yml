@@ -1,0 +1,45 @@
+name: sync-to-gitee
+on:
+  schedule:
+    - cron: '0 */6 * * *'   # UTC，每 6 小时同步一轮
+  workflow_dispatch:
+
+permissions:
+  contents: write           # 心跳提交需要写 fork 仓库
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep fork active (anti 60-day auto-disable)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 只在默认分支运行心跳
+          if [ "${{ github.ref }}" != "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            echo "not on default branch, skip heartbeat"
+            exit 0
+          fi
+          git clone --depth 50 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" keepalive
+          cd keepalive
+          LAST=$(git log -1 --format=%ct --grep='^chore: keepalive' || echo 0)
+          NOW=$(date +%s)
+          if [ $((NOW - LAST)) -gt 2592000 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: keepalive $(date -u +%F)"
+            git push origin HEAD
+            echo "heartbeat pushed"
+          else
+            echo "heartbeat not due yet, last=$(date -u -d @${LAST} +%F)"
+          fi
+
+      - name: Mirror upstream to Gitee
+        if: always()
+        run: |
+          git init --bare tmp.git && cd tmp.git
+          git remote add upstream https://github.com/qist/tvbox.git
+          git fetch --prune upstream '+refs/heads/*:refs/remotes/upstream/*' '+refs/tags/*:refs/tags/*'
+          git push --prune --force \
+            https://${{ secrets.GITEE_USER }}:${{ secrets.GITEE_TOKEN }}@gitee.com/zybal/fm.git \
+            '+refs/remotes/upstream/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
