@@ -7,7 +7,7 @@ name: sync-to-gitee
 
 on:
   schedule:
-    - cron: '0 */6 * * *'   # UTC，每 6 小时同步一轮
+    - cron: '0 1 * * 1'     # 每周一 01:00 UTC（北京时间 09:00）同步一轮
   workflow_dispatch:
 
 permissions:
